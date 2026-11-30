@@ -1,0 +1,53 @@
+# CI qualité SUTA-BOT — Azure Pipelines (DevOps-ANSUT / PASS-Patrick-Dev)
+# Modèle : maestro-quality (pipeline n° 44). Lancement manuel / via API.
+trigger: none
+pr: none
+
+name: suta-bot-quality-$(Date:yyyyMMdd)$(Rev:.r)
+
+pool:
+  vmImage: ubuntu-22.04
+
+variables:
+  CI: 'true'
+  NEXT_TELEMETRY_DISABLED: '1'
+
+jobs:
+  - job: quality
+    displayName: 'TypeScript, lint, tests, build'
+    timeoutInMinutes: 20
+    steps:
+      - checkout: self
+        clean: true
+
+      - task: NodeTool@0
+        displayName: 'Node.js 22'
+        inputs:
+          versionSpec: '22.x'
+
+      - bash: |
+          set -euo pipefail
+          for attempt in 1 2 3; do
+            if npm ci --no-audit --no-fund; then exit 0; fi
+            if [ "$attempt" -eq 3 ]; then
+              echo "##vso[task.logissue type=error]npm ci failed after three attempts"
+              exit 1
+            fi
+            sleep $((attempt * 10))
+          done
+        displayName: 'Install locked dependencies (npm ci)'
+
+      - bash: npm exec --workspace=web -- next typegen
+        displayName: 'Generate Next.js route types'
+
+      - bash: npm run typecheck
+        displayName: 'TypeScript (all workspaces)'
+
+      - bash: npm run lint
+        displayName: 'ESLint'
+
+      - bash: npm run test
+        displayName: 'Unit tests (vitest, all workspaces)'
+
+      - bash: npm run build
+        displayName: 'Production build (Next.js)'
