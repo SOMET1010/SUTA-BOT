@@ -794,3 +794,36 @@ describe("balayage du 03/09 — les homonymes (Soubré, Bondoukou)", () => {
     expect(texte).not.toContain("2 133 m");
   });
 });
+
+describe("défaut E4 du 04/12/2026 — réponse PASS au clavier", () => {
+  const A_QUI =
+    "Le programme PASS s'adresse aux personnes insuffisamment équipées, en particulier les plus vulnérables. Sa doctrine : « Inclure largement, prioriser objectivement. » Une personne sans téléphone est fortement prioritaire. Une personne très vulnérable peut en bénéficier.";
+  const INSCRIPTION =
+    "Quand une localité sera ouverte au programme PASS, ses habitants en seront informés par les relais locaux. L'inscription se fera par deux canaux : en ligne, ou assistée, en présence d'un agent. Le dossier est ensuite vérifié.";
+  const resultat = {
+    results: [
+      { title: "À qui s'adresse le programme PASS", content: A_QUI, score: 0.6 },
+      { title: "Comment se passera l'inscription au programme PASS", content: INSCRIPTION, score: 0.6 },
+    ],
+  };
+
+  it("« comment bénéficier du PASS ? » commence par la démarche", () => {
+    const { texte } = composerReponseAvecSuite("Comment bénéficier du PASS ?", resultat);
+    expect(texte.startsWith("Quand une localité sera ouverte au programme PASS")).toBe(true);
+  });
+
+  it("une citation n'est jamais coupée avant son guillemet fermant", () => {
+    const { texte } = composerReponseAvecSuite("À qui s'adresse le PASS ?", {
+      results: [{ title: "À qui s'adresse le programme PASS", content: A_QUI, score: 0.6 }],
+    });
+    const ouverts = (texte.match(/«/g) ?? []).length;
+    const fermes = (texte.match(/»/g) ?? []).length;
+    expect(ouverts).toBe(fermes);
+  });
+
+  it("la phrase qui suit une citation reste une phrase à part", () => {
+    expect(premieresPhrases(A_QUI, 2, 400)).toBe(
+      "Le programme PASS s'adresse aux personnes insuffisamment équipées, en particulier les plus vulnérables. Sa doctrine : « Inclure largement, prioriser objectivement. »",
+    );
+  });
+});
