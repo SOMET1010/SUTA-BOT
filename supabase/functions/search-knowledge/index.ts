@@ -33,6 +33,12 @@ const LIMITE_MAX = 8;
  * proche occupent les premiers rangs vectoriels. */
 const PROFONDEUR_VECTEUR = 16;
 const PROFONDEUR_GEO = 6;
+/** Profondeur de la voie SUJET (04/12/2026, défaut E1) : les 113 fiches
+ * « Écoles du département de X » occupaient les 16 premiers rangs de toute
+ * question « où me former… », puis l'ancrage les écartait toutes — il ne
+ * restait aucune fiche de sujet. La voie sujet cherche plus profond pour que
+ * les fiches utiles survivent aux filtres. */
+const PROFONDEUR_SUJET = 40;
 /** Vague 1 de l'analyse Diakité (01/09) : le plancher de pertinence vaut
  * aussi côté serveur — l'API ne rend plus les voisins vectoriels sous 0,3
  * (le client filtrait déjà ; les consommateurs directs de l'API voyaient
@@ -102,7 +108,7 @@ const MOTS_OUTILS = new Set([
  * les mêmes motifs et sont couvertes par les mêmes cas de test côté app.
  * Toute évolution se fait DES DEUX CÔTÉS.
  */
-type Intention = "hors_domaine" | "formation" | "operateurs" | "equipement" | "couverture" | "projets" | "generale";
+type Intention = "hors_domaine" | "escalade" | "formation" | "operateurs" | "equipement" | "couverture" | "projets" | "generale";
 
 const MARQUEURS_HORS_DOMAINE =
   /quel temps fait|meteo\b|pleuvoir|president de la (republique|cote)|premier ministre|\belection\b|match de|football|coupe d.afrique|capitale d[eu]\b|recette de cuisine|quelle heure/;
@@ -114,9 +120,29 @@ const MOTIF_EQUIPEMENT = /equip|smartphone|ordinateur|tablette|telephone|\bpass\
 const MOTIF_COUVERTURE = /connect|internet|reseau|couverture|fibre|zone blanche|antenne|debit/;
 const MOTIF_PROJETS = /\bptba\b|\bpnd\b|projets?\b|prevoit|programmes?\b|strategie/;
 
+/**
+ * Défaut E3 (04/12/2026) : « je veux parler à un conseiller humain » rendait
+ * une fiche hors sujet (« Ce que l'IA pourrait changer… »). Au clavier,
+ * `apps/web/src/lib/escalade-response.ts` répond avant toute recherche ; en
+ * voix, seul le prompt protégeait. Mêmes motifs ici (copie volontaire : une
+ * Edge Function n'importe pas le module de l'app — toute évolution DES DEUX
+ * CÔTÉS) : zéro recherche, le modèle oriente vers un humain.
+ */
+const MOTIFS_ESCALADE = [
+  /\b(parler|discuter|echanger|joindre|contacter) .*\b(conseiller|conseillere|agent|humain|responsable|quelqu un|une personne|une vraie personne)\b/,
+  /\bconseillere? humaine?\b/,
+  /\bservice client\b/,
+  /\bun humain\b/,
+  /\bnumero\b.{0,30}\bansut\b|\bansut\b.{0,30}\bnumero\b/,
+  /\b(contacter|joindre|appeler|ecrire a) l ansut\b/,
+  /\badresse (de l ansut|du siege)\b/,
+];
+
 function detecterIntention(question: string): Intention {
   const q = question.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
   if (MARQUEURS_HORS_DOMAINE.test(q) && !LEXIQUE_DOMAINE.test(q)) return "hors_domaine";
+  const qEscalade = q.replace(/[^a-z0-9]+/g, " ").trim();
+  if (MOTIFS_ESCALADE.some((m) => m.test(qEscalade))) return "escalade";
   if (MOTIF_FORMATION.test(q)) return "formation";
   if (MOTIF_OPERATEURS.test(q)) return "operateurs";
   if (MOTIF_EQUIPEMENT.test(q)) return "equipement";
@@ -222,6 +248,21 @@ function bienAncre(titre: string, toponymes: string[]): boolean {
 }
 
 /**
+ * Fiches « Écoles du département de X » (électricité et connexion des
+ * écoles). Défauts E1/E2 du 04/12/2026 :
+ * - E1 : elles ne répondent pas à « où me former ? » (ce sont des états de
+ *   connexion d'écoles, pas des offres de formation) ; hors d'une question
+ *   qui parle d'écoles, elles sortent des voies vectorielles ;
+ * - E2 : pour une question d'écoles sur un département nommé, la fiche
+ *   écoles DE CE département ouvre la réponse.
+ */
+const TITRE_ECOLES_DEPARTEMENT = /^[ée]coles du d[ée]partement de /i;
+const QUESTION_ECOLES = /\becoles?\b|etablissements? scolaires?|\blycees?\b|\bcolleges?\b/;
+function questionParleDEcoles(query: string): boolean {
+  return QUESTION_ECOLES.test(query.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase());
+}
+
+/**
  * Contre-audit du 01/09 : « quels opérateurs mobiles à Bouaké ? » servait la
  * fiche Localité avant la fiche Opérateurs — l'ordre interne des
  * correspondances géographiques ne regardait pas la question. Vague 3 :
@@ -263,9 +304,11 @@ Deno.serve(async (req: Request) => {
     // un nom de ville ne suffit plus à franchir le plancher (contre-audit du
     // 01/09 : « quel temps fait-il à Abidjan ? » servait une fiche BTS).
     const intention = detecterIntention(query);
-    if (intention === "hors_domaine") {
+    if (intention === "hors_domaine" || intention === "escalade") {
       return Response.json({ ok: true, query, intention, results: [] });
     }
+    const parleDEcoles = questionParleDEcoles(query);
+    const ecolesHorsSujet = (titre: string) => !parleDEcoles && TITRE_ECOLES_DEPARTEMENT.test(titre);
 
     const endpoint = Deno.env.get("AZURE_OPENAI_ENDPOINT") || DEFAULT_ENDPOINT;
     const deployment = Deno.env.get("EMBEDDINGS_DEPLOYMENT") || DEFAULT_DEPLOYMENT;
@@ -304,7 +347,9 @@ Deno.serve(async (req: Request) => {
     // par son NOM : c'est la voie géographique, inchangée, qui les sert.
     const { data: matches, error } = await supabase.rpc("match_chunks", {
       query_embedding: `[${vector.join(",")}]`,
-      match_count: PROFONDEUR_VECTEUR,
+      // E1 : quand les fiches écoles seront écartées (question sans « école »),
+      // chercher plus profond pour que les fiches utiles restent après filtre.
+      match_count: parleDEcoles ? PROFONDEUR_VECTEUR : PROFONDEUR_SUJET,
       allowed_visibility: VISIBILITE_IMPOSEE,
       exclure_lieux: true,
     });
@@ -318,7 +363,8 @@ Deno.serve(async (req: Request) => {
         row: m,
         score: Math.max(0, Math.min(1, 1 - m.distance)),
       }))
-      .filter((v) => geoIds.has(v.row.chunk_id) || v.score >= PLANCHER_SERVEUR);
+      .filter((v) => geoIds.has(v.row.chunk_id) || v.score >= PLANCHER_SERVEUR)
+      .filter((v) => geoIds.has(v.row.chunk_id) || !ecolesHorsSujet(v.row.document_title));
 
     // Recherche de SUJET : quand un toponyme est détecté, la même question
     // débarrassée du lieu dit le besoin (« où me former au numérique »).
@@ -350,13 +396,14 @@ Deno.serve(async (req: Request) => {
           const { data: dataSujet } = await embedSujet.json();
           const { data: matchesSujet } = await supabase.rpc("match_chunks", {
             query_embedding: `[${(dataSujet[0].embedding as number[]).join(",")}]`,
-            match_count: PROFONDEUR_VECTEUR,
+            match_count: PROFONDEUR_SUJET,
             allowed_visibility: VISIBILITE_IMPOSEE,
             exclure_lieux: true,
           });
           sujets = ((matchesSujet ?? []) as MatchedChunk[])
             .map((m) => ({ row: m, score: Math.max(0, Math.min(1, 1 - m.distance)) }))
-            .filter((v) => !estFicheDeLieu(v.row) && v.score >= PLANCHER_SERVEUR);
+            .filter((v) => !estFicheDeLieu(v.row) && v.score >= PLANCHER_SERVEUR)
+            .filter((v) => !ecolesHorsSujet(v.row.document_title));
         }
       }
     }
@@ -386,13 +433,21 @@ Deno.serve(async (req: Request) => {
       .filter((v) => bienAncre(v.row.document_title, toponymesDetectes));
     const vecteurLieuxNonConfirmes = vecteurSeuls.filter((v) => estFicheDeLieu(v.row));
 
-    const results = [
+    const classes = [
       ...deuxVoies.map((v) => formater(v.row, v.score, "nom+vecteur")),
       ...geoSeuls.map((g, i) => formater(g, 0.5 - i * 0.01, "nom")),
       ...sujetSeuls.map((s) => formater(s.row, s.score, "sujet")),
       ...vecteurSujets.map((v) => formater(v.row, v.score, "vecteur")),
       ...vecteurLieuxNonConfirmes.map((v) => formater(v.row, v.score, "vecteur")),
-    ].filter((r): r is NonNullable<typeof r> => r !== null).slice(0, matchCount);
+    ].filter((r): r is NonNullable<typeof r> => r !== null);
+    // E2 : question d'écoles sur un département nommé → la fiche écoles de CE
+    // département passe en tête (tri stable, le reste garde son ordre).
+    const ecolesDuLieu = (titre: string) =>
+      parleDEcoles && toponymesDetectes.length > 0 && TITRE_ECOLES_DEPARTEMENT.test(titre) && bienAncre(titre, toponymesDetectes);
+    const results = [
+      ...classes.filter((r) => ecolesDuLieu(r.title)),
+      ...classes.filter((r) => !ecolesDuLieu(r.title)),
+    ].slice(0, matchCount);
 
     // Journal temporaire (diagnostic du classement géographique) : jamais de
     // contenu de fiche, uniquement requête, toponymes et titres classés.

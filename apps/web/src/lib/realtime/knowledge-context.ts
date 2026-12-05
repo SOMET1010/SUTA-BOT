@@ -295,7 +295,12 @@ export function enrichirQuestionRecherche(question: string): string {
   }
 }
 
-const SEPARATEUR_PHRASES = /(?<=[.!?])\s+/;
+/** Fin de phrase : . ! ? suivis d'un blanc. Défaut E4 (04/12/2026) : un
+ * guillemet fermant appartient à la phrase qu'il clôt — « Inclure largement,
+ * prioriser objectivement. » était coupé avant le « » » et la réponse
+ * laissait une citation ouverte. On ne coupe donc pas devant un guillemet
+ * fermant, et on coupe après lui. */
+const SEPARATEUR_PHRASES = /(?<=[.!?]|[.!?]\s?[»”])\s+(?![»”])/;
 
 /** Découpe en premières phrases complètes, en disant combien ont été servies
  * — c'est ce décompte qui permet de garder LE RESTE pour « dis-moi plus ». */
@@ -437,15 +442,24 @@ const MOTIF_CONTENU_PAR_INTENTION: Partial<Record<ReturnType<typeof detecterInte
   couverture: /fibre|reseau|pylone|antenne|couvert|connect|sites? [aà] moins|zone blanche/,
 };
 
+/** Défaut E4 (04/12/2026) : « comment bénéficier du PASS ? » servait « À qui
+ * s'adresse le programme » (le mot « bénéficier » y figure) au lieu de la fiche
+ * qui décrit la démarche. Une question de démarche fait passer devant la
+ * preuve qui dit comment faire. */
+const QUESTION_DEMARCHE = /\bcomment (beneficier|obtenir|avoir|faire pour|s[' ’]inscrire|m[' ’]inscrire|postuler|candidater|recevoir)|\bque (dois|faut)[- ]?(je|il) faire\b|\bdemarche/;
+const MOTIF_CONTENU_DEMARCHE = /inscri|demarche|dossier|en ligne|assistee|guichet|deposer|retirer/;
+
 function ordonnerPreuvesSelonLaQuestion(question: string, preuves: string[]): string[] {
   if (preuves.length < 2) return preuves;
   const jetons = jetonsDeLaQuestion(question);
   const motifIntention = MOTIF_CONTENU_PAR_INTENTION[detecterIntention(question)] ?? null;
+  const questionDeDemarche = QUESTION_DEMARCHE.test(sansAccents(question));
   const score = (p: string) => {
     const texte = sansAccents(p);
     return (
       jetons.filter((j) => texte.includes(j)).length +
       (motifIntention?.test(texte) ? 2 : 0) +
+      (questionDeDemarche && MOTIF_CONTENU_DEMARCHE.test(texte) ? 3 : 0) +
       (/^(village|ville|commune|localite) de /.test(texte) ? 0.5 : 0) +
       // Balayage du 03/09 (homonymes) : à mots égaux, la fiche d'une vraie
       // ville passe devant celle d'un hameau homonyme.
